@@ -1,0 +1,489 @@
+// prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// CLUB (TENANT)
+// ============================================
+
+model Club {
+  id             String    @id @default(cuid())
+  nombre         String
+  slug           String    @unique // Para URL amigables (opcional)
+  estado         ClubState @default(PILOT)
+  pilotExpiresAt DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  // Relaciones
+  users      User[]
+  canchas    Cancha[]
+  jugadores  Jugador[]
+  productos  Producto[]
+  cajas      CajaDiaria[]
+  torneos    Torneo[]
+  ventas     Venta[]
+
+  @@map("clubs")
+}
+
+enum ClubState {
+  PILOT
+  ACTIVE
+  SUSPENDED
+  BLOCKED
+}
+
+// ============================================
+// AUTENTICACIÓN Y USUARIOS
+// ============================================
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String
+  password      String    // hashed
+  role          Role      @default(CLUB_USER)
+  activo        Boolean   @default(true)
+  
+  clubId        String?
+  club          Club?     @relation(fields: [clubId], references: [id])
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relaciones de auditoría
+  reservasCreadas    Reserva[]         @relation("ReservaCreador")
+  ventasCreadas      Venta[]           @relation("VentaCreador")
+  cajasAbiertas      CajaDiaria[]      @relation("CajaAbiertaPor")
+  cajasCerradas      CajaDiaria[]      @relation("CajaCerradaPor")
+  movimientosCreados MovimientoCaja[]  @relation("MovimientoCreador")
+
+  @@map("users")
+}
+
+enum Role {
+  FLOWAP_ADMIN
+  CLUB_ADMIN
+  CLUB_USER
+}
+
+// ============================================
+// CANCHAS
+// ============================================
+
+model Cancha {
+  id           String    @id @default(cuid())
+  nombre       String    // "Cancha 1"
+  tipo         TipoCancha @default(CUBIERTA)
+  estado       EstadoCancha @default(ACTIVA)
+  precioDia    Decimal   @db.Decimal(10, 2)
+  precioNoche  Decimal   @db.Decimal(10, 2)
+  activo       Boolean   @default(true)
+  
+  clubId       String
+  club         Club      @relation(fields: [clubId], references: [id], onDelete: Cascade)
+
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  // Relaciones
+  reservas     Reserva[]
+  partidosTorneo PartidoTorneo[]
+
+  @@map("canchas")
+}
+
+enum TipoCancha {
+  CUBIERTA
+  DESCUBIERTA
+}
+
+enum EstadoCancha {
+  ACTIVA
+  MANTENIMIENTO
+  INACTIVA
+}
+
+// ============================================
+// JUGADORES (uso interno, no app para ellos)
+// ============================================
+
+model Jugador {
+  id            String    @id @default(cuid())
+  nombre        String
+  telefono      String?
+  nivel         NivelJugador?
+  observaciones String?   @db.Text
+  activo        Boolean   @default(true)
+  
+  clubId        String
+  club          Club      @relation(fields: [clubId], references: [id], onDelete: Cascade)
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relaciones
+  reservas      ReservaJugador[]
+  ventas        Venta[]
+  ranking       Ranking?
+  posicion      PosicionJugador?
+  inscripciones1 TorneoInscripcion[] @relation("InscripcionJ1")
+  inscripciones2 TorneoInscripcion[] @relation("InscripcionJ2")
+
+  @@map("jugadores")
+}
+
+enum NivelJugador {
+  PRIMERA
+  SEGUNDA
+  TERCERA
+  CUARTA
+  QUINTA
+  SEXTA
+  SEPTIMA
+  OCTAVA
+  NOVENA
+}
+
+enum PosicionJugador {
+  DRIVE
+  REVES
+  AMBOS
+}
+
+// ============================================
+// RESERVAS
+// ============================================
+
+model Reserva {
+  id           String    @id @default(cuid())
+  canchaId     String
+  fecha        DateTime  // Fecha del turno
+  horaInicio   DateTime  // Hora de inicio
+  horaFin      DateTime  // Hora de fin
+  precio       Decimal   @db.Decimal(10, 2)
+  tipo         TipoReserva @default(ALQUILER)
+  nivelRequerido NivelJugador? // Para partidos abiertos
+  cupoMaximo   Int?      // Para partidos/clases
+  estado       EstadoReserva @default(CONFIRMADA)
+  pagado       Boolean   @default(false)
+  medioPago    MedioPago?
+  notas        String?   @db.Text
+  telefonoContacto String? // Para reservas rápidas
+  nombreContacto   String? // Para reservas rápidas
+  createdBy    String
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  // Relaciones
+  cancha       Cancha    @relation(fields: [canchaId], references: [id])
+  creador      User      @relation("ReservaCreador", fields: [createdBy], references: [id])
+  jugadores    ReservaJugador[]
+  movimiento   MovimientoCaja?
+  ventas       Venta[]
+
+  @@map("reservas")
+}
+
+enum TipoReserva {
+  ALQUILER
+  PARTIDO
+  CLASE
+  TORNEO
+}
+
+model ReservaJugador {
+  reservaId    String
+  jugadorId    String
+  createdAt    DateTime  @default(now())
+
+  reserva      Reserva   @relation(fields: [reservaId], references: [id], onDelete: Cascade)
+  jugador      Jugador   @relation(fields: [jugadorId], references: [id])
+
+  @@id([reservaId, jugadorId])
+  @@map("reserva_jugadores")
+}
+
+enum EstadoReserva {
+  CONFIRMADA
+  CANCELADA
+  COMPLETADA
+  BLOQUEADA  // Mantenimiento/torneo/clase
+}
+
+enum MedioPago {
+  EFECTIVO
+  TRANSFERENCIA
+  DEBITO
+  CREDITO
+  MERCADOPAGO
+}
+
+// ============================================
+// PRODUCTOS Y STOCK
+// ============================================
+
+model Producto {
+  id            String    @id @default(cuid())
+  nombre        String
+  categoria     CategoriaProducto
+  precioVenta   Decimal   @db.Decimal(10, 2)
+  costo         Decimal?  @db.Decimal(10, 2)
+  stockActual   Int       @default(0)
+  stockMinimo   Int       @default(5)
+  activo        Boolean   @default(true)
+  
+  clubId        String
+  club          Club      @relation(fields: [clubId], references: [id], onDelete: Cascade)
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relaciones
+  ventaItems    VentaItem[]
+  movimientosStock MovimientoStock[]
+
+  @@map("productos")
+}
+
+enum CategoriaProducto {
+  BEBIDA
+  SNACK
+  ACCESORIO
+  ALQUILER
+  OTRO
+}
+
+model MovimientoStock {
+  id          String    @id @default(cuid())
+  productoId  String
+  tipo        TipoMovimientoStock
+  cantidad    Int       // Positivo = entrada, Negativo = salida
+  motivo      String?
+  createdAt   DateTime  @default(now())
+
+  producto    Producto  @relation(fields: [productoId], references: [id])
+
+  @@map("movimientos_stock")
+}
+
+enum TipoMovimientoStock {
+  ENTRADA     // Compra/reposición
+  SALIDA      // Venta
+  AJUSTE      // Corrección manual
+}
+
+// ============================================
+// VENTAS (POS)
+// ============================================
+
+model Venta {
+  id          String    @id @default(cuid())
+  fechaHora   DateTime  @default(now())
+  total       Decimal   @db.Decimal(10, 2)
+  medioPago   MedioPago
+  
+  // Opcional: asociar a reserva o jugador
+  reservaId   String?
+  jugadorId   String?
+  
+  clubId      String
+  club        Club      @relation(fields: [clubId], references: [id], onDelete: Cascade)
+  
+  createdBy   String
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relaciones
+  items       VentaItem[]
+  reserva     Reserva?  @relation(fields: [reservaId], references: [id])
+  jugador     Jugador?  @relation(fields: [jugadorId], references: [id])
+  creador     User      @relation("VentaCreador", fields: [createdBy], references: [id])
+  movimiento  MovimientoCaja?
+
+  @@map("ventas")
+}
+
+model VentaItem {
+  id             String    @id @default(cuid())
+  ventaId        String
+  productoId     String
+  cantidad       Int
+  precioUnitario Decimal   @db.Decimal(10, 2)
+  subtotal       Decimal   @db.Decimal(10, 2)
+  createdAt      DateTime  @default(now())
+
+  venta          Venta     @relation(fields: [ventaId], references: [id], onDelete: Cascade)
+  producto       Producto  @relation(fields: [productoId], references: [id])
+
+  @@map("venta_items")
+}
+
+// ============================================
+// CAJA DIARIA
+// ============================================
+
+model CajaDiaria {
+  id            String    @id @default(cuid())
+  fecha         DateTime  @db.Date
+  montoInicial  Decimal   @db.Decimal(10, 2)
+  otrosIngresos Decimal   @db.Decimal(10, 2) @default(0)
+  gastos        Decimal   @db.Decimal(10, 2) @default(0)
+  observaciones String?   @db.Text
+  estadoAbierta Boolean   @default(true)
+  
+  clubId        String
+  club          Club      @relation(fields: [clubId], references: [id], onDelete: Cascade)
+  
+  openedBy      String
+  closedBy      String?
+  openedAt      DateTime  @default(now())
+  closedAt      DateTime?
+  updatedAt     DateTime  @updatedAt
+
+  // Relaciones
+  abiertaPor    User      @relation("CajaAbiertaPor", fields: [openedBy], references: [id])
+  cerradaPor    User?     @relation("CajaCerradaPor", fields: [closedBy], references: [id])
+  movimientos   MovimientoCaja[]
+
+  @@unique([clubId, fecha]) // Fecha única POR club
+  @@map("caja_diaria")
+}
+
+model MovimientoCaja {
+  id              String    @id @default(cuid())
+  cajaId          String
+  tipo            TipoMovimiento
+  referenciaTipo  String?   // "reserva", "venta", "otro"
+  reservaId       String?   @unique
+  ventaId         String?   @unique
+  monto           Decimal   @db.Decimal(10, 2)
+  medioPago       MedioPago
+  detalle         String?
+  
+  createdBy       String
+  createdAt       DateTime  @default(now())
+
+  // Relaciones
+  caja            CajaDiaria @relation(fields: [cajaId], references: [id])
+  creador         User       @relation("MovimientoCreador", fields: [createdBy], references: [id])
+
+  // Relaciones opcionales
+  reserva         Reserva?   @relation(fields: [reservaId], references: [id])
+  venta           Venta?     @relation(fields: [ventaId], references: [id])
+
+  @@map("movimientos_caja")
+}
+
+enum TipoMovimiento {
+  INGRESO_RESERVA
+  INGRESO_VENTA
+  INGRESO_OTRO
+  GASTO
+}
+
+// ============================================
+// TORNEOS
+// ============================================
+
+model Torneo {
+  id          String    @id @default(cuid())
+  nombre      String
+  fechaInicio DateTime
+  fechaFin    DateTime
+  tipo        TipoTorneo
+  estado      EstadoTorneo @default(PROGRAMADO)
+  notas       String?   @db.Text
+  
+  clubId      String
+  club        Club      @relation(fields: [clubId], references: [id], onDelete: Cascade)
+  
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relaciones
+  partidos    PartidoTorneo[]
+  inscripciones TorneoInscripcion[]
+
+  @@map("torneos")
+}
+
+model TorneoInscripcion {
+  id          String   @id @default(cuid())
+  torneoId    String
+  jugador1Id  String
+  jugador2Id  String
+  createdAt   DateTime @default(now())
+  
+  // Relations
+  torneo      Torneo   @relation(fields: [torneoId], references: [id], onDelete: Cascade)
+  jugador1    Jugador  @relation("InscripcionJ1", fields: [jugador1Id], references: [id])
+  jugador2    Jugador  @relation("InscripcionJ2", fields: [jugador2Id], references: [id])
+
+  @@unique([torneoId, jugador1Id, jugador2Id]) // Prevent duplicate pairs
+  @@map("torneo_inscripciones")
+}
+
+enum TipoTorneo {
+  GRUPOS
+  ELIMINACION
+  MIXTO
+}
+
+enum EstadoTorneo {
+  PROGRAMADO
+  EN_CURSO
+  FINALIZADO
+  CANCELADO
+}
+
+model PartidoTorneo {
+  id          String    @id @default(cuid())
+  torneoId    String
+  canchaId    String?
+  fechaHora   DateTime?
+  equipoA     String    // JSON o relación a equipos
+  equipoB     String
+  resultado   String?   // "3-1, 6-4" o JSON
+  estado      EstadoPartido @default(PENDIENTE)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relaciones
+  torneo      Torneo    @relation(fields: [torneoId], references: [id], onDelete: Cascade)
+  cancha      Cancha?   @relation(fields: [canchaId], references: [id])
+
+  @@map("partidos_torneo")
+}
+
+enum EstadoPartido {
+  PENDIENTE
+  EN_JUEGO
+  FINALIZADO
+  CANCELADO
+}
+
+// ============================================
+// RANKING
+// ============================================
+
+model Ranking {
+  id              String    @id @default(cuid())
+  jugadorId       String    @unique
+  puntos          Int       @default(0)
+  torneosJugados  Int       @default(0)
+  updatedAt       DateTime  @updatedAt
+
+  // Relaciones
+  jugador         Jugador   @relation(fields: [jugadorId], references: [id])
+
+  @@map("ranking")
+}
